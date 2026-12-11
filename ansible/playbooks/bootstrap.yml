@@ -1,0 +1,143 @@
+---
+- name: 1. Configure Stateful Data Stores on state-store-vm
+  hosts: state
+  become: true
+  tasks:
+    - name: Install PostgreSQL and Redis packages
+      apt:
+        name:
+          - postgresql
+          - postgresql-contrib
+          - python3-psycopg2
+          - redis-server
+        state: present
+        update_cache: true
+
+    - name: Detect installed PostgreSQL major version
+      shell: pg_lsclusters -h | awk '{print $1}' | head -n 1
+      register: pg_ver
+      changed_when: false
+
+    - name: Bind PostgreSQL to private VPC IP and localhost
+      lineinfile:
+        path: "/etc/postgresql/{{ pg_ver.stdout }}/main/postgresql.conf"
+        regexp: "^#?listen_addresses\\s*="
+        line: "listen_addresses = '127.0.0.1,{{ private_ip }}'"
+      notify: Restart PostgreSQL
+
+    - name: Allow app-worker-vm subnet in pg_hba.conf via scram-sha-256
+      lineinfile:
+        path: "/etc/postgresql/{{ pg_ver.stdout }}/main/pg_hba.conf"
+        line: "host    fooddelivery    fooddelivery_app    10.10.0.0/24    scram-sha-256"
+        state: present
+      notify: Restart PostgreSQL
+
+    - name: Bind Redis to private VPC IP and localhost
+      lineinfile:
+        path: /etc/redis/redis.conf
+        regexp: "^bind "
+        line: "bind 127.0.0.1 {{ private_ip }}"
+      notify: Restart Redis
+
+    - name: Require Redis password authentication
+      lineinfile:
+        path: /etc/redis/redis.conf
+        regexp: "^#?requirepass "
+        line: "requirepass spotfleet_redis"
+      notify: Restart Redis
+
+    - name: Flush handlers so PostgreSQL and Redis listen on private_ip immediately
+      meta: flush_handlers
+
+    - name: Create PostgreSQL application role and database idempotently
+      shell: |
+        sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname = 'fooddelivery_app'" | grep -q 1 || \
+          sudo -u postgres psql -c "CREATE ROLE fooddelivery_app WITH LOGIN PASSWORD 'spotfleet_pass';"
+        sudo -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname = 'fooddelivery'" | grep -q 1 || \
+          sudo -u postgres psql -c "CREATE DATABASE fooddelivery OWNER fooddelivery_app;"
+      changed_when: false
+
+    - name: Copy schema.sql from Track 1 repo to state-store-vm
+      copy:
+        src: ../files/schema.sql
+        dest: /tmp/schema.sql
+        mode: "0644"
+
+    - name: Apply schema and seed menu data idempotently
+      environment:
+        PGPASSWORD: spotfleet_pass
+      command: psql -h 127.0.0.1 -U fooddelivery_app -d fooddelivery -f /tmp/schema.sql
+      changed_when: false
+
+  handlers:
+    - name: Restart PostgreSQL
+      systemd:
+        name: postgresql
+        state: restarted
+        enabled: true
+
+    - name: Restart Redis
+      systemd:
+        name: redis-server
+        state: restarted
+        enabled: true
+
+- name: 2. Bootstrap Edge Gateway OS Boundaries
+  hosts: gateway
+  become: true
+  tasks:
+    - name: Create gateway-svc nologin system user
+      user:
+        name: gateway-svc
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Create FHS directories for gateway-svc
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/opt/gateway-svc/releases", owner: "root", group: "root", mode: "0755" }
+        - { path: "/etc/gateway-svc", owner: "root", group: "gateway-svc", mode: "0750" }
+        - { path: "/var/log/gateway-svc", owner: "gateway-svc", group: "gateway-svc", mode: "0750" }
+
+- name: 3. Bootstrap App & Worker Runtimes and OS Boundaries
+  hosts: app
+  become: true
+  tasks:
+    - name: Install Python venv and Node.js runtimes
+      apt:
+        name:
+          - python3-venv
+          - nodejs
+        state: present
+        update_cache: true
+
+    - name: Create order-svc and dispatch-svc nologin system users
+      user:
+        name: "{{ item }}"
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+      loop:
+        - order-svc
+        - dispatch-svc
+
+    - name: Create FHS directories for order-svc and dispatch-svc
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/opt/order-svc/releases", owner: "root", group: "root", mode: "0755" }
+        - { path: "/etc/order-svc", owner: "root", group: "order-svc", mode: "0750" }
+        - { path: "/var/log/order-svc", owner: "order-svc", group: "order-svc", mode: "0750" }
+        - { path: "/opt/dispatch-svc/releases", owner: "root", group: "root", mode: "0755" }
+        - { path: "/etc/dispatch-svc", owner: "root", group: "dispatch-svc", mode: "0750" }
+        - { path: "/var/log/dispatch-svc", owner: "dispatch-svc", group: "dispatch-svc", mode: "0750" }

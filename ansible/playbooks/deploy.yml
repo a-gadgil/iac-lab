@@ -1,0 +1,190 @@
+---
+- name: 1. Deploy order-service and dispatch-worker on app-worker-vm
+  hosts: app
+  become: true
+  vars:
+    dist_dir: "{{ lookup('env', 'HOME') }}/native-builds/dist"
+    order_version: "v1.0.0"
+    dispatch_version: "v1.0.0"
+  tasks:
+    # --- ORDER SERVICE ---
+    - name: Copy order-service tarball to remote staging
+      copy:
+        src: "{{ dist_dir }}/order-service-{{ order_version }}.tar.gz"
+        dest: "/tmp/order-service-{{ order_version }}.tar.gz"
+        mode: "0644"
+
+    - name: Unpack order-service release into /opt/order-svc/releases
+      unarchive:
+        src: "/tmp/order-service-{{ order_version }}.tar.gz"
+        dest: "/opt/order-svc/releases"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: Write /etc/order-svc/env
+      template:
+        src: ../templates/order.env.j2
+        dest: /etc/order-svc/env
+        owner: root
+        group: order-svc
+        mode: "0640"
+      notify: Restart order-service
+
+    - name: Install hardened order-service.service unit
+      template:
+        src: ../templates/order-service.service.j2
+        dest: /etc/systemd/system/order-service.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart order-service
+
+    - name: Atomic symlink switch for order-service
+      file:
+        src: "/opt/order-svc/releases/{{ order_version }}"
+        dest: /opt/order-svc/current
+        state: link
+        force: true
+      notify: Restart order-service
+
+    # --- DISPATCH WORKER ---
+    - name: Create dispatch-worker release directory
+      file:
+        path: "/opt/dispatch-svc/releases/{{ dispatch_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy dispatch-worker tarball to remote staging
+      copy:
+        src: "{{ dist_dir }}/dispatch-worker-{{ dispatch_version }}.tar.gz"
+        dest: "/tmp/dispatch-worker-{{ dispatch_version }}.tar.gz"
+        mode: "0644"
+
+    - name: Unpack dispatch-worker release
+      unarchive:
+        src: "/tmp/dispatch-worker-{{ dispatch_version }}.tar.gz"
+        dest: "/opt/dispatch-svc/releases/{{ dispatch_version }}"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: Write /etc/dispatch-svc/env
+      template:
+        src: ../templates/dispatch.env.j2
+        dest: /etc/dispatch-svc/env
+        owner: root
+        group: dispatch-svc
+        mode: "0640"
+      notify: Restart dispatch-worker
+
+    - name: Install hardened dispatch-worker.service unit
+      template:
+        src: ../templates/dispatch-worker.service.j2
+        dest: /etc/systemd/system/dispatch-worker.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart dispatch-worker
+
+    - name: Atomic symlink switch for dispatch-worker
+      file:
+        src: "/opt/dispatch-svc/releases/{{ dispatch_version }}"
+        dest: /opt/dispatch-svc/current
+        state: link
+        force: true
+      notify: Restart dispatch-worker
+
+    - name: Ensure order-service and dispatch-worker are started and enabled
+      systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+      loop:
+        - order-service
+        - dispatch-worker
+
+  handlers:
+    - name: Restart order-service
+      systemd:
+        name: order-service
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart dispatch-worker
+      systemd:
+        name: dispatch-worker
+        state: restarted
+        daemon_reload: true
+
+- name: 2. Deploy gateway-service on edge-gateway-vm
+  hosts: gateway
+  become: true
+  vars:
+    dist_dir: "{{ lookup('env', 'HOME') }}/native-builds/dist"
+    gateway_version: "v1.0.1"
+  tasks:
+    - name: Create gateway-service release directory
+      file:
+        path: "/opt/gateway-svc/releases/{{ gateway_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy gateway-service tarball to remote staging
+      copy:
+        src: "{{ dist_dir }}/gateway-service-{{ gateway_version }}.tar.gz"
+        dest: "/tmp/gateway-service-{{ gateway_version }}.tar.gz"
+        mode: "0644"
+
+    - name: Unpack gateway-service release
+      unarchive:
+        src: "/tmp/gateway-service-{{ gateway_version }}.tar.gz"
+        dest: "/opt/gateway-svc/releases/{{ gateway_version }}"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: Write /etc/gateway-svc/env
+      template:
+        src: ../templates/gateway.env.j2
+        dest: /etc/gateway-svc/env
+        owner: root
+        group: gateway-svc
+        mode: "0640"
+      notify: Restart gateway-service
+
+    - name: Install hardened gateway-service.service unit
+      template:
+        src: ../templates/gateway-service.service.j2
+        dest: /etc/systemd/system/gateway-service.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart gateway-service
+
+    - name: Atomic symlink switch for gateway-service
+      file:
+        src: "/opt/gateway-svc/releases/{{ gateway_version }}"
+        dest: /opt/gateway-svc/current
+        state: link
+        force: true
+      notify: Restart gateway-service
+
+    - name: Ensure gateway-service is started and enabled
+      systemd:
+        name: gateway-service
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: Restart gateway-service
+      systemd:
+        name: gateway-service
+        state: restarted
+        daemon_reload: true
